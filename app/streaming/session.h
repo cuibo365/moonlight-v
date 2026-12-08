@@ -203,6 +203,20 @@ private:
 
     void exec();
 
+    // 无界面路径（stream）专用：在连接开始之前就把串流窗口建出来。
+    // 只做窗口创建的最小集合（GL 属性、窗口标志、图标、最优显示模式），
+    // 全屏进入 / 加载页退场 / Qt 窗口隐藏仍由 exec() 处理 —— 那边会跳过重复创建。
+    // 失败时不做清理，exec() 之后会按常规路径重试。
+    bool createStreamWindowEarly();
+
+    // 串流窗口的常规标题（macOS 只用主机名，其余平台加 " - Moonlight" 后缀）。
+    // exec() 创建窗口和首帧后恢复标题共用这一处，避免两边文案走散。
+    QString streamWindowTitle() const;
+
+    // 首帧真正上屏后（主线程收到首帧通知），把「正在连接…」的提示标题换回常规标题。
+    // 只对提前建窗口的无界面路径生效，其余路径为空操作。
+    void restoreStreamWindowTitleIfNeeded();
+
     bool startConnectionAsync();
 
     // Attempt to silently re-establish a streaming session after an
@@ -396,6 +410,10 @@ private:
     QString m_ClientDisplayName;
     std::optional<bool> m_LaunchUseVdd;
     SDL_Window* m_Window;
+    // 窗口标题当前是否为「正在连接…」提示。只有无界面路径的提前建窗口会置位：
+    // 那条路径没有加载页，窗口出现到首帧之间是纯黑，标题栏是唯一的反馈。
+    // 首帧真正上屏时恢复常规标题（见 handleSdlUserEvent 的 SDL_CODE_FIRST_FRAME_RENDERED）。
+    bool m_ConnectingTitle;
     IVideoDecoder* m_VideoDecoder;
     SDL_mutex* m_DecoderLock;
     bool m_AudioDisabled;

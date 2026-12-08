@@ -6,6 +6,10 @@
 
 #define SDL_CODE_FRAME_READY 0
 
+// 首帧已经真正画到屏幕上（由渲染线程在 renderFrame() 之后推给主线程）。
+// 用于「正在连接…」标题的恢复：走渲染线程的 pull 模式下主线程收不到任何首帧信号。
+#define SDL_CODE_FIRST_FRAME_RENDERED 110
+
 #define MAX_SLICES 4
 
 typedef struct _VIDEO_STATS {

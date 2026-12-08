@@ -261,6 +261,7 @@ SOURCES += \
     cli/listapps.cpp \
     cli/quitstream.cpp \
     cli/startstream.cpp \
+    cli/headlessstream.cpp \
     settings/compatfetcher.cpp \
     settings/devicelocalsettings.cpp \
     settings/mappingfetcher.cpp \
@@ -341,6 +342,7 @@ HEADERS += \
     cli/listapps.h \
     cli/quitstream.h \
     cli/startstream.h \
+    cli/headlessstream.h \
     settings/streamingpreferences.h \
     streaming/input/cursorshapeclassifier.h \
     streaming/input/penhistory.h \

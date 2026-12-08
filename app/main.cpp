@@ -80,7 +80,7 @@ static QString getStartupApplicationDir(const char* argv0)
 #include "buildversion.h"
 #include "cli/listapps.h"
 #include "cli/quitstream.h"
-#include "cli/startstream.h"
+#include "cli/headlessstream.h"
 #include "cli/pair.h"
 #include "cli/commandlineparser.h"
 #include "path.h"
@@ -1567,14 +1567,18 @@ int main(int argc, char *argv[])
         break;
     case GlobalCommandLineParser::StreamRequested:
         {
-            initialView = "qrc:/gui/CliStartStreamSegue.qml";
+            // 命令行串流走无界面宿主：不加载任何 QML（不建主窗口、不建加载页），
+            // Session::initialize(nullptr)，串流窗口由 SDL 自己以最终尺寸创建。
+            // 原来加载页承担的「已在动了」的反馈，由 createStreamWindowEarly()
+            // 提前建出的窗口（标题栏「正在连接…」）替代。
             StreamingPreferences* preferences = StreamingPreferences::get();
             StreamCommandLineParser streamParser;
             streamParser.parse(app.arguments(), preferences);
-            QString host    = streamParser.getHost();
-            QString appName = streamParser.getAppName();
-            auto launcher   = new CliStartStream::Launcher(host, appName, preferences, &app);
-            engine->rootContext()->setContextProperty("launcher", launcher);
+            auto host = new HeadlessStream::Host(streamParser.getHost(),
+                                                 streamParser.getAppName(),
+                                                 preferences, &app);
+            host->start();
+            hasGUI = false;
             break;
         }
     case GlobalCommandLineParser::QuitRequested:

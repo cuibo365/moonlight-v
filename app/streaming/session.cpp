@@ -1316,7 +1316,8 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences* prefere
       m_IsFullScreen(m_Preferences->windowMode != StreamingPreferences::WM_WINDOWED ||
                      !WMUtils::isRunningDesktopEnvironment()),
       m_Computer(computer), m_App(app), m_LaunchDisplayName(std::move(launchDisplayName)),
-      m_LaunchUseVdd(launchUseVdd), m_Window(nullptr), m_VideoDecoder(nullptr),
+      m_LaunchUseVdd(launchUseVdd), m_Window(nullptr), m_ConnectingTitle(false),
+      m_VideoDecoder(nullptr),
       m_DecoderLock(SDL_CreateMutex()), m_AudioMuted(false), m_QtWindow(nullptr),
       m_WaylandStreamWindow(nullptr), m_WaylandOverlayShortcutPressed(false),
       m_UnexpectedTermination(true), // Failure prior to streaming is unexpected
@@ -3984,14 +3985,34 @@ void Session::updateDualSenseHapticsControllerTarget()
     }
 }
 
+void Session::restoreStreamWindowTitleIfNeeded()
+{
+    // 只有无界面路径的提前建窗口会把标题改成「正在连接…」，界面路径从没置位，
+    // 走到这里是空操作。
+    if (!m_ConnectingTitle || m_Window == nullptr) {
+        return;
+    }
+
+    m_ConnectingTitle = false;
+    const std::string restoredTitle = streamWindowTitle().toStdString();
+    SDL_SetWindowTitle(m_Window, restoredTitle.c_str());
+}
+
 void Session::handleSdlUserEvent(const SDL_UserEvent& event)
 {
     static_assert(sizeof(DualSenseOutputReport) == 47, "SDL DualSense effect payload layout");
     switch (event.code) {
     case SDL_CODE_FRAME_READY:
         if (m_VideoDecoder != nullptr) {
+            // 主线程渲染分支的首帧：顺手把「正在连接…」的提示标题换回来
+            restoreStreamWindowTitleIfNeeded();
             m_VideoDecoder->renderFrameOnMainThread();
         }
+        break;
+    case SDL_CODE_FIRST_FRAME_RENDERED:
+        // 渲染线程报「首帧已经画到屏幕上」（pull 渲染器走渲染线程，主线程收不到
+        // SDL_CODE_FRAME_READY）。此时恢复被「正在连接…」占用的标题。
+        restoreStreamWindowTitleIfNeeded();
         break;
     case SDL_CODE_FLUSH_WINDOW_EVENT_BARRIER:
         m_FlushingWindowEventsRef--;
@@ -4710,6 +4731,17 @@ void Session::start()
                                          m_StreamConfig.height, enablePhysicalDualSenseHaptics);
     updateDualSenseHapticsControllerTarget();
 
+    // 无界面路径（stream）没有加载页可以撑场面：如果等 launch + serverinfo + RTSP
+    // 全部跑完再建窗口，用户按下回车后有近两秒屏幕上什么都没有，观感像卡死。
+    // 这里先把串流窗口建出来（尺寸就是最终尺寸，内容先是黑的），连接完成后 exec() 直接
+    // 复用这个窗口，首帧一到就填进画面。
+    //
+    // 有 Qt 界面窗口的路径不走这里：那边要先让加载页的退场动画跑完，再把 SDL 窗口
+    // 平滑地盖上去（见 exec() 里那段 veil 等待），提前建窗口会打断那个流程。
+    if (m_QtWindow == nullptr) {
+        createStreamWindowEarly();
+    }
+
     // Kick off the async connection thread then return to the caller to pump the event loop
     auto thread = new AsyncConnectionStartThread(this);
     QObject::connect(thread, &QThread::finished, this, &Session::exec);
@@ -4920,6 +4952,108 @@ static const int k_StreamEnterVeilMs = 380;
 // 万一平台不发 SIZE_CHANGED，也不能让界面窗口一直留着。
 static const Uint32 k_FullScreenEntryTimeoutMs = 1200;
 
+// 无界面路径（stream）用的提前创建。
+//
+// 常规路径里窗口是在 exec() 里建的，而 exec() 挂在连接线程的 finished 信号上，
+// 也就是必须等 launch + serverinfo + RTSP 全部跑完才有窗口。带 Qt 界面的路径没
+// 这个问题（加载页已经在那儿顶着），但命令行 stream 没有加载页，用户按下回车后
+// 近两秒屏幕上什么都没有，观感像卡死。
+//
+// 所以这里在连接开始之前就把窗口建出来：尺寸就是最终尺寸，内容先是黑的，连接
+// 完成后 exec() 复用这个窗口（见那边 m_Window == nullptr 的判断），首帧一到就填进去。
+//
+// 只做最小集合：GL 属性、窗口标志、创建、图标、最优显示模式。下面这些特意留到
+// exec() 里 —— 加载页退场动画、全屏进入、Qt 界面窗口隐藏，它们要么只对带界面的
+// 路径有意义，要么需要在事件循环接管前一刻执行。
+//
+// 失败时什么都不清理：调用方只是没提前建成，exec() 之后会按常规路径再试一次。
+bool Session::createStreamWindowEarly()
+{
+    int x, y, width, height;
+    getWindowDimensions(x, y, width, height);
+
+    // Request at least 8 bits per color for GL
+    SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+
+    // Disable depth and stencil buffers
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+
+    // We always want a resizable window with High DPI enabled
+    const Uint32 defaultWindowFlags = SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE;
+
+    // 窗口一出现就用「正在连接…」当标题。
+    //
+    // 无界面路径没有加载页可以撑场面：窗口建出来到首帧真正上屏之间有一秒多的纯黑，
+    // 这段时间里标题栏是唯一能给出反馈的地方。首帧上屏时恢复常规标题，见
+    // handleSdlUserEvent() 的 SDL_CODE_FIRST_FRAME_RENDERED 分支。
+    m_ConnectingTitle = true;
+    const std::string windowName =
+            QStringLiteral("正在连接 %1… - Moonlight").arg(m_Computer->name).toStdString();
+
+    m_Window = SDL_CreateWindow(windowName.c_str(), x, y, width, height,
+                                defaultWindowFlags | StreamUtils::getPlatformWindowFlags());
+    if (!m_Window) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "Pre-creating the stream window failed with platform flags: %s",
+                    SDL_GetError());
+        m_Window = SDL_CreateWindow(windowName.c_str(), x, y, width, height, defaultWindowFlags);
+    }
+    if (!m_Window) {
+        m_ConnectingTitle = false;
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "Could not pre-create the stream window, falling back to creating it "
+                    "after the connection is up");
+        return false;
+    }
+
+    if (m_InputHandler != nullptr) {
+        m_InputHandler->setWindow(m_Window, false);
+    }
+
+    QSvgRenderer svgIconRenderer(QString(":/res/moonlight.svg"));
+    QImage svgImage(ICON_SIZE, ICON_SIZE, QImage::Format_RGBA8888);
+    svgImage.fill(0);
+    QPainter svgPainter(&svgImage);
+    svgIconRenderer.render(&svgPainter);
+
+    SDL_Surface* iconSurface = SDL_CreateRGBSurfaceWithFormatFrom((void*)svgImage.constBits(),
+                                                                  svgImage.width(),
+                                                                  svgImage.height(),
+                                                                  32,
+                                                                  4 * svgImage.width(),
+                                                                  SDL_PIXELFORMAT_RGBA32);
+#ifndef Q_OS_DARWIN
+    if (iconSurface != nullptr) {
+        SDL_SetWindowIcon(m_Window, iconSurface);
+    }
+#endif
+    if (iconSurface != nullptr) {
+        SDL_FreeSurface(iconSurface);
+    }
+
+    // Update the window display mode based on our current monitor
+    // for if/when we enter full-screen mode.
+    updateOptimalWindowDisplayMode();
+
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "Pre-created %dx%d stream window before starting the connection",
+                width, height);
+    return true;
+}
+
+QString Session::streamWindowTitle() const
+{
+    // macOS 上按 Apple 习惯只用主机名（应用名已在菜单栏），其余平台补后缀。
+#ifdef Q_OS_DARWIN
+    return m_Computer->name;
+#else
+    return m_Computer->name + QStringLiteral(" - Moonlight");
+#endif
+}
+
 void Session::exec()
 {
 
@@ -4934,6 +5068,12 @@ void Session::exec()
         stopControllerRumbleAtConnectionBoundary(m_InputHandler);
         delete m_InputHandler;
         m_InputHandler = nullptr;
+        // 无界面路径可能在连接开始前就把串流窗口建好了，连接失败时要一并销毁，
+        // 否则 SDL_QuitSubSystem() 之后 m_Window 是个悬空指针。
+        if (m_Window != nullptr) {
+            SDL_DestroyWindow(m_Window);
+            m_Window = nullptr;
+        }
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
         QThreadPool::globalInstance()->start(new DeferredSessionCleanupTask(this));
         // Release the forwarded USB device with the stream, not with the Session.
@@ -5033,12 +5173,7 @@ void Session::exec()
 
     // We use only the computer name on macOS to match Apple conventions where the
     // app name is featured in the menu bar and the document name is in the title bar.
-#ifdef Q_OS_DARWIN
-    const QString windowTitle = m_Computer->name;
-#else
-    const QString windowTitle = m_Computer->name + " - Moonlight";
-#endif
-    const std::string windowName = windowTitle.toStdString();
+    const std::string windowName = streamWindowTitle().toStdString();
 
     bool attemptedQtWaylandWindow = false;
 #ifdef HAS_QT_SDL_WAYLAND_BRIDGE
@@ -5053,7 +5188,9 @@ void Session::exec()
         m_Window = WaylandQtSdlBridge::wrapStreamWindow(m_WaylandStreamWindow);
     } else
 #endif
-    {
+    // 无界面路径（stream）在 Session::start() 里已经把窗口建好了，
+    // 这里只在还没有窗口时才创建，避免再弹一个重复的串流窗口。
+    if (m_Window == nullptr) {
         m_Window = SDL_CreateWindow(windowName.c_str(), x, y, width, height,
                                     defaultWindowFlags | StreamUtils::getPlatformWindowFlags());
         if (!m_Window) {
