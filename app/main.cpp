@@ -20,6 +20,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
+#include <memory>
 
 #ifdef Q_OS_UNIX
 #include <sys/socket.h>
@@ -1550,8 +1551,14 @@ int main(int argc, char *argv[])
         app.setFont(uiFont);
     }
 
-    QQmlApplicationEngine engine;
+    // QML 引擎延迟构造：它一构造就会初始化 QML 运行时，而无界面路径（stream / list）
+    // 根本不需要它。但注意必须用堆上的对象持有，声明留在 main 作用域里 —— 引擎一旦析构，
+    // 它创建的根窗口会跟着销毁，如果析构发生在 app.exec() 之前，事件循环就会访问悬空窗口而崩溃。
+    // 也就是说：生命周期必须覆盖整个 main，只有构造时机可以延后。
     QString initialView;
+    // 需要在 QML 里以 "launcher" 名暴露的命令行启动器（quit / pair 用）。
+    QObject* cliLauncher = nullptr;
+    std::unique_ptr<QQmlApplicationEngine> engine;
     bool hasGUI = true;
 
     switch (commandLineParserResult) {
@@ -1567,7 +1574,7 @@ int main(int argc, char *argv[])
             QString host    = streamParser.getHost();
             QString appName = streamParser.getAppName();
             auto launcher   = new CliStartStream::Launcher(host, appName, preferences, &app);
-            engine.rootContext()->setContextProperty("launcher", launcher);
+            engine->rootContext()->setContextProperty("launcher", launcher);
             break;
         }
     case GlobalCommandLineParser::QuitRequested:
@@ -1576,7 +1583,7 @@ int main(int argc, char *argv[])
             QuitCommandLineParser quitParser;
             quitParser.parse(app.arguments());
             auto launcher = new CliQuitStream::Launcher(quitParser.getHost(), &app);
-            engine.rootContext()->setContextProperty("launcher", launcher);
+            cliLauncher = launcher;
             break;
         }
     case GlobalCommandLineParser::PairRequested:
@@ -1585,7 +1592,7 @@ int main(int argc, char *argv[])
             PairCommandLineParser pairParser;
             pairParser.parse(app.arguments());
             auto launcher = new CliPair::Launcher(pairParser.getHost(), pairParser.getPredefinedPin(), &app);
-            engine.rootContext()->setContextProperty("launcher", launcher);
+            cliLauncher = launcher;
             break;
         }
     case GlobalCommandLineParser::ListRequested:
@@ -1614,12 +1621,19 @@ int main(int argc, char *argv[])
 #endif
 
     if (hasGUI) {
-        engine.rootContext()->setContextProperty("initialView", initialView);
-        engine.rootContext()->setContextProperty("runConfigChecks", commandLineParserResult == GlobalCommandLineParser::NormalStartRequested);
+        // 只有真正需要界面时才构造并加载 QML（stream 与 list 不走这里）
+        engine = std::make_unique<QQmlApplicationEngine>();
+
+        if (cliLauncher != nullptr) {
+            engine->rootContext()->setContextProperty("launcher", cliLauncher);
+        }
+
+        engine->rootContext()->setContextProperty("initialView", initialView);
+        engine->rootContext()->setContextProperty("runConfigChecks", commandLineParserResult == GlobalCommandLineParser::NormalStartRequested);
 
         // Load the main.qml file
-        engine.load(QUrl(QStringLiteral("qrc:/gui/main.qml")));
-        if (engine.rootObjects().isEmpty())
+        engine->load(QUrl(QStringLiteral("qrc:/gui/main.qml")));
+        if (engine->rootObjects().isEmpty())
             return -1;
 
 #ifdef Q_OS_DARWIN
@@ -1629,7 +1643,7 @@ int main(int argc, char *argv[])
         // 红绿灯落到 bar 的中线上，拖动区也就覆盖了整条 bar。
         //
         // 56 要和 main.qml 里 toolBar 的 height 保持一致。
-        if (auto* rootWindow = qobject_cast<QWindow*>(engine.rootObjects().first())) {
+        if (auto* rootWindow = qobject_cast<QWindow*>(engine->rootObjects().first())) {
             MacWindowChrome::useTallTitleBar(rootWindow, 56);
         }
 #endif
