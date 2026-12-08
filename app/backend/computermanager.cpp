@@ -10,6 +10,7 @@
 #include <QThread>
 #include <QThreadPool>
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QRandomGenerator>
 
 #define SER_HOSTS "hosts"
@@ -897,7 +898,12 @@ private:
             // Get the WAN IP address using STUN if we're on mDNS over IPv4
             if (QHostAddress(newComputer->localAddress.address()).protocol() == QAbstractSocket::IPv4Protocol) {
                 quint32 addr;
+                // 同步 STUN 查询：会阻塞当前线程直到返回或超时
+                QElapsedTimer stunTimer;
+                stunTimer.start();
                 int err = LiFindExternalAddressIP4("stun.moonlight-stream.org", 3478, &addr);
+                qInfo().noquote() << QStringLiteral("[timing] STUN (mDNS branch) cost %1 ms, err=%2")
+                                         .arg(stunTimer.elapsed()).arg(err);
                 if (err == 0) {
                     newComputer->setRemoteAddress(QHostAddress(qFromBigEndian(addr)));
                 }
@@ -973,7 +979,12 @@ private:
                 // go ahead and do the STUN request now to populate an external address.
                 if (!m_Mdns && addressIsSiteLocalV4 && newComputer->getActiveAddressReachability() != NvComputer::RI_VPN) {
                     quint32 addr;
+                    // 手动添加主机时的同步 STUN 查询：同样会阻塞
+                    QElapsedTimer stunTimer;
+                    stunTimer.start();
                     int err = LiFindExternalAddressIP4("stun.moonlight-stream.org", 3478, &addr);
+                    qInfo().noquote() << QStringLiteral("[timing] STUN (manual address branch) cost %1 ms, err=%2")
+                                             .arg(stunTimer.elapsed()).arg(err);
                     if (err == 0) {
                         newComputer->setRemoteAddress(QHostAddress(qFromBigEndian(addr)));
                     }

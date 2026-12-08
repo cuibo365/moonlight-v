@@ -151,12 +151,7 @@ public:
 
     // Pull renderers receive decode units without drSubmitDecodeUnit(), so
     // they report the first one here. Auto-reconnect depends on it.
-    static void markVideoReceived()
-    {
-        if (s_ActiveSession != nullptr) {
-            s_ActiveSession->m_HasReceivedVideo = true;
-        }
-    }
+    static void markVideoReceived();
 
     Overlay::OverlayManager& getOverlayManager()
     {

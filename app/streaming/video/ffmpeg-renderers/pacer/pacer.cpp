@@ -178,6 +178,8 @@ int Pacer::renderThread(void* context)
         const bool isFirstRenderedFrame = !s_FirstFrameRenderedLogged;
         if (isFirstRenderedFrame) {
             s_FirstFrameRenderedLogged = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[timing] first frame rendered on screen (render thread)");
         }
 
         me->renderFrame(frame);

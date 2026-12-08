@@ -98,6 +98,35 @@
 
 namespace {
 
+// ============================================================================
+// 串流启动耗时打点（性能诊断专用，定位「从点击串流到出画面」各环节耗时）
+// 输出形如：[timing] LiStartConnection begin @1234ms
+// 时间基准 = Session::initialize 进入时刻。整块可整体删除，无副作用。
+// ============================================================================
+QElapsedTimer g_StreamTimingClock;
+bool g_StreamTimingActive = false;
+bool g_StreamFirstVideoDataLogged = false;
+bool g_StreamFirstFrameRenderedLogged = false;
+
+void streamTimingBegin(const char* tag)
+{
+    g_StreamTimingClock.start();
+    g_StreamTimingActive = true;
+    g_StreamFirstVideoDataLogged = false;
+    g_StreamFirstFrameRenderedLogged = false;
+    qInfo().noquote() << QStringLiteral("[timing] %1 @0ms").arg(QLatin1String(tag));
+}
+
+void streamTimingMark(const char* tag)
+{
+    if (!g_StreamTimingActive) {
+        return;
+    }
+    qInfo().noquote() << QStringLiteral("[timing] %1 @%2ms")
+                             .arg(QLatin1String(tag))
+                             .arg(g_StreamTimingClock.elapsed());
+}
+
 int SDLCALL keepNonRumbleEvent(void*, SDL_Event* event)
 {
     return event->type != SDL_USEREVENT ||
@@ -1104,6 +1133,7 @@ int Session::drSetup(int videoFormat, int width, int height, int frameRate, void
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Video stream is %dx%dx%d (format 0x%x)",
                 width, height, frameRate, videoFormat);
+    streamTimingMark("drSetup (video format negotiated, decoder not yet created)");
 
     return 0;
 }
@@ -1111,6 +1141,12 @@ int Session::drSetup(int videoFormat, int width, int height, int frameRate, void
 int Session::drSubmitDecodeUnit(PDECODE_UNIT du)
 {
     s_ActiveSession->m_HasReceivedVideo = true;
+
+    // 首次收到编码数据 ≈ 首帧到达（此时尚未解码/上屏）
+    if (!g_StreamFirstVideoDataLogged) {
+        g_StreamFirstVideoDataLogged = true;
+        streamTimingMark("first video data received (before decode)");
+    }
 
     // Use a lock since we'll be yanking this decoder out
     // from underneath the session when we initiate destruction.
@@ -1652,6 +1688,7 @@ void Session::teardownUsbTunnel()
 
 bool Session::initialize(QQuickWindow* qtWindow)
 {
+    streamTimingBegin("Session::initialize begin (SDL init / window / decoder probe)");
     m_QtWindow = qtWindow;
 #ifdef Q_OS_WIN32
     // Capture this on the Qt thread. The launch request is assembled later on
@@ -2054,7 +2091,9 @@ bool Session::initialize(QQuickWindow* qtWindow)
 
     // Check for validation errors/warnings and emit
     // signals for them, if appropriate
+    streamTimingMark("validateLaunch begin");
     bool ret = validateLaunch(testWindow);
+    streamTimingMark("validateLaunch done");
 
     if (ret) {
         // Retain the best legacy format for hosts that don't negotiate
@@ -2074,7 +2113,9 @@ bool Session::initialize(QQuickWindow* qtWindow)
 
         // Populate decoder-dependent properties.
         // Must be done after validateLaunch() since m_StreamConfig is finalized.
+        streamTimingMark("populateDecoderProperties begin");
         ret = populateDecoderProperties(testWindow);
+        streamTimingMark("populateDecoderProperties done");
     }
 
     SDL_DestroyWindow(testWindow);
@@ -2084,6 +2125,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
         return false;
     }
 
+    streamTimingMark("Session::initialize done");
     return true;
 }
 
@@ -4006,6 +4048,11 @@ void Session::handleSdlUserEvent(const SDL_UserEvent& event)
         if (m_VideoDecoder != nullptr) {
             // 主线程渲染分支的首帧：顺手把「正在连接…」的提示标题换回来
             restoreStreamWindowTitleIfNeeded();
+            // 首次真正上屏（用户「看见画面」的时刻）
+            if (!g_StreamFirstFrameRenderedLogged) {
+                g_StreamFirstFrameRenderedLogged = true;
+                streamTimingMark("first frame rendered (visible)");
+            }
             m_VideoDecoder->renderFrameOnMainThread();
         }
         break;
@@ -4417,6 +4464,7 @@ void prepareServerInformation(const HostConnectionInfoSnapshot& snapshot,
 // Called in a non-main thread
 bool Session::startConnectionAsync()
 {
+    streamTimingMark("startConnectionAsync begin (HTTPS launch request)");
     // The UI should have ensured the old game was already quit
     // if we decide to stream a different game.
     Q_ASSERT(m_Computer->currentGameId == 0 ||
@@ -4509,18 +4557,22 @@ bool Session::startConnectionAsync()
             sdrWhiteBrightness
         );
         m_LastClientSdrWhiteNits = sdrWhiteBrightness;
+        streamTimingMark("startApp (launch) request begin");
         http.startApp(resumingSession ? "resume" : "launch", m_Computer->isNvidiaServerSoftware,
                       m_App.id, &m_StreamConfig, enableGameOptimizations,
                       m_Preferences->playAudioOnHost, m_InputHandler->getAttachedGamepadMask(),
                       !m_Preferences->multiController, rtspSessionUrl,
                       m_Preferences->screenCombinationMode, m_LaunchUseVdd, m_LaunchDisplayName,
                       remoteStreamConfig, hostConnectionInfo.physicalDisplayMode);
+        streamTimingMark("startApp (launch) request done");
 
         try {
+            streamTimingMark("getServerInfo after launch begin");
             updateHostConnectionInfoFromServerInfo(http.getServerInfo(NvHTTP::NVLL_NONE, true),
                                                    m_Computer,
                                                    &hostConnectionInfo,
                                                    resumingSession);
+            streamTimingMark("getServerInfo after launch done");
         } catch (const GfeHttpResponseException& e) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "Failed to refresh server info after %s: %s",
@@ -4611,9 +4663,12 @@ bool Session::startConnectionAsync()
     // A reconnect reuses callbacks that moonlight-common-c already filled in
     prepareVideoCallbacksForConnection(&m_VideoCallbacks);
 
+    streamTimingMark("LiStartConnection begin (RTSP OPTIONS/DESCRIBE/SETUP/PLAY)");
     int err = LiStartConnection(&preparedHostInfo.info, &m_StreamConfig, &k_ConnCallbacks,
                                 &m_VideoCallbacks, &m_AudioCallbacks,
                                 NULL, 0, NULL, 0);
+    streamTimingMark(err == 0 ? "LiStartConnection done (ok)"
+                              : "LiStartConnection failed");
     if (err != 0) {
         // We already displayed an error dialog in the stage failure
         // listener.
@@ -4674,10 +4729,25 @@ void Session::setShouldExit(bool quitHostApp)
     m_ShouldExit = true;
 }
 
+void Session::markVideoReceived()
+{
+    if (s_ActiveSession != nullptr) {
+        s_ActiveSession->m_HasReceivedVideo = true;
+        // 首个解码单元到达（pull 渲染器路径，drSubmitDecodeUnit 不会被调用）
+        if (!g_StreamFirstVideoDataLogged) {
+            g_StreamFirstVideoDataLogged = true;
+            streamTimingMark("first video data received (pull renderer)");
+        }
+    }
+}
+
 void Session::start()
 {
+    streamTimingMark("Session::start begin (pre-connection setup)");
+
     // Wait for any old session to finish cleanup
     s_ActiveSessionSemaphore.acquire();
+    streamTimingMark("Session::start semaphore acquired (old session torn down)");
 
     // We're now active
     s_ActiveSession = this;
@@ -4688,7 +4758,9 @@ void Session::start()
     // ClipboardHelperClient and flushed from the SDL loop.
     if (m_ClipboardHelper == nullptr) {
         m_ClipboardHelper = new ClipboardHelperClient(m_Computer, this);
+        streamTimingMark("ClipboardHelperClient constructed");
         m_ClipboardHelper->start();
+        streamTimingMark("ClipboardHelperClient started");
     }
 #endif
 
@@ -4729,6 +4801,7 @@ void Session::start()
     // NB: m_InputHandler must be initialized before starting the connection.
     m_InputHandler = new SdlInputHandler(*m_Preferences, m_StreamConfig.width,
                                          m_StreamConfig.height, enablePhysicalDualSenseHaptics);
+    streamTimingMark("SdlInputHandler created");
     updateDualSenseHapticsControllerTarget();
 
     // 无界面路径（stream）没有加载页可以撑场面：如果等 launch + serverinfo + RTSP
@@ -4747,6 +4820,7 @@ void Session::start()
     QObject::connect(thread, &QThread::finished, this, &Session::exec);
     QObject::connect(thread, &QThread::finished, thread, &QThread::deleteLater);
     thread->start();
+    streamTimingMark("AsyncConnectionStartThread started");
 }
 
 void Session::interrupt()
