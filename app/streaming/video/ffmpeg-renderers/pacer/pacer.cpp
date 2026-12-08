@@ -33,6 +33,9 @@ static_assert(PACER_MAX_OUTSTANDING_FRAMES == MAX_QUEUED_FRAMES + 2,
 // V-sync happens.
 #define TIMER_SLACK_MS 3
 
+// 性能诊断：渲染线程首次真正上屏的时刻（该分支下不走 SDL_CODE_FRAME_READY）
+static bool s_FirstFrameRenderedLogged = false;
+
 Pacer::Pacer(IFFmpegRenderer* renderer, PVIDEO_STATS videoStats, QMutex* videoStatsMutex)
     : m_RenderThread(nullptr), m_VsyncThread(nullptr), m_DeferredFreeFrame(nullptr),
       m_Stopping(false), m_VsyncSource(nullptr), m_VsyncRenderer(renderer), m_MaxVideoFps(0),
@@ -172,7 +175,24 @@ int Pacer::renderThread(void* context)
             frame = me->m_RenderQueue.dequeue();
         }
 
+        const bool isFirstRenderedFrame = !s_FirstFrameRenderedLogged;
+        if (isFirstRenderedFrame) {
+            s_FirstFrameRenderedLogged = true;
+        }
+
         me->renderFrame(frame);
+
+        // 首帧画完才通知主线程（例如把「正在连接…」的窗口标题换回来）。
+        //
+        // 走渲染线程时主线程收不到 SDL_CODE_FRAME_READY（那条只在主线程渲染的分支里推），
+        // 所以首帧对主线程是「不可见」的。放在 renderFrame() 之后推，保证通知送达时
+        // 画面已经上屏。SDL_PushEvent 是线程安全的。
+        if (isFirstRenderedFrame) {
+            SDL_Event firstFrameEvent = {};
+            firstFrameEvent.type = SDL_USEREVENT;
+            firstFrameEvent.user.code = SDL_CODE_FIRST_FRAME_RENDERED;
+            SDL_PushEvent(&firstFrameEvent);
+        }
     }
 
     // Notify the renderer that it is being destroyed soon

@@ -10,6 +10,7 @@ class GlobalCommandLineParser
 public:
     enum ParseResult {
         NormalStartRequested,
+        // 命令行串流：不创建任何 QML/主窗口，直接进串流窗口（见 cli/headlessstream.h）。
         StreamRequested,
         QuitRequested,
         PairRequested,
