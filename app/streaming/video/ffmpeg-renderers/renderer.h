@@ -155,6 +155,7 @@ public:
         VDPAU,
         VTSampleLayer,
         VTMetal,
+        PlD3D11,
     };
 
     // What the renderer is currently deriving its HDR tone mapping from.
@@ -364,6 +365,8 @@ public:
             return "VideoToolbox (AVSampleBufferDisplayLayer)";
         case RendererType::VTMetal:
             return "VideoToolbox (Metal)";
+        case RendererType::PlD3D11:
+            return "D3D11VA + libplacebo";
         }
     }
 

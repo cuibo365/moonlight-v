@@ -604,6 +604,12 @@ win32:!winrt {
         streaming/video/ffmpeg-renderers/videotexturesampling.h \
         streaming/video/ffmpeg-renderers/pacer/dxvsyncsource.h
 }
+win32:!winrt:libplacebo {
+    message(libplacebo D3D11 renderer (experimental) enabled)
+
+    SOURCES += streaming/video/ffmpeg-renderers/pld3d11.cpp
+    HEADERS += streaming/video/ffmpeg-renderers/pld3d11.h
+}
 win32:!winrt {
     message(AMF enabled for AMD Drivers)
 
