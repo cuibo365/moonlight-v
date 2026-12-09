@@ -5056,7 +5056,17 @@ bool Session::createStreamWindowEarly()
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
 
     // We always want a resizable window with High DPI enabled
-    const Uint32 defaultWindowFlags = SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE;
+    Uint32 defaultWindowFlags = SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE;
+
+    // 无界面路径没有 Qt 主窗口可以跟随 —— exec() 里那段
+    // Qt::WindowMaximized 的判断要求 m_QtWindow 非空，所以在 stream 模式下
+    // 永远轮不到，窗口只会按 getWindowDimensions() 算出的 80% 打开。
+    // 这里补上：窗口化时直接最大化，铺满可用区域但保留标题栏和边框。
+    // 全屏 / 无边框仍由 --display-mode 决定，不受影响。
+    if (m_Preferences != nullptr &&
+            m_Preferences->windowMode == StreamingPreferences::WM_WINDOWED) {
+        defaultWindowFlags |= SDL_WINDOW_MAXIMIZED;
+    }
 
     // 窗口一出现就用「正在连接…」当标题。
     //
@@ -5243,6 +5253,12 @@ void Session::exec()
             defaultWindowFlags |= SDL_WINDOW_MINIMIZED;
         }
 #endif
+    }
+    // 无界面路径（stream）且提前建窗失败时的兜底重建：没有 Qt 窗口可以跟随，
+    // 与 createStreamWindowEarly() 保持一致，窗口化时直接最大化。
+    else if (!m_IsFullScreen && m_QtWindow == nullptr && m_Preferences != nullptr &&
+             m_Preferences->windowMode == StreamingPreferences::WM_WINDOWED) {
+        defaultWindowFlags |= SDL_WINDOW_MAXIMIZED;
     }
 
     // We use only the computer name on macOS to match Apple conventions where the
