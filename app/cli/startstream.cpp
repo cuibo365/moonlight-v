@@ -6,7 +6,19 @@
 #include <QCoreApplication>
 #include <QTimer>
 
-#define COMPUTER_SEEK_TIMEOUT 30000
+// 连不上主机时等多久才认输（毫秒）。只是上限：serverinfo 一拿到
+// ComputerSeeker 就 m_TimeoutTimer->stop()（computerseeker.cpp:45），
+// 正常串流根本不会等满，所以缩短它不拖慢成功路径。
+//
+// 3 秒是与 easy-remote 客户端的配合约定：客户端的 launch_moonlight 只观察
+// 进程 6 秒（easy-remote-client/src-tauri/src/lib.rs 的 OBSERVE），观察期内
+// 还活着就当「已进入串流」。原来这里是 30 秒，于是端口填错时先被判成功
+// （按钮切成「显示桌面/关闭桌面」而屏幕上没有窗口），真正的失败原因要等
+// 30 秒后才写进 stderr，那时客户端早已返回、没人再读，用户看不到任何报错。
+// 降到 3 秒后 connect_timeout 落在观察窗口内，客户端能收到
+// STREAM_FAIL reason=connect_timeout 并正常提示「进入桌面失败」。
+// 注意：应用名找不到走的是另一条 APP_SEEK_TIMEOUT（10 秒），不要一起改。
+#define COMPUTER_SEEK_TIMEOUT 3000
 #define APP_SEEK_TIMEOUT 10000
 
 namespace CliStartStream
