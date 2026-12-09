@@ -86,6 +86,7 @@ public:
                     emit q->searchingApp();
                 } else {
                     m_State = StateFailure;
+                    m_LastFailure = Failure::NotPaired;
                     QString msg = QObject::tr("Computer %1 has not been paired. "
                                               "Please open Moonlight to pair before streaming.")
                             .arg(event.computer->name);
@@ -123,6 +124,7 @@ public:
         case Event::AppQuitCompleted:
             if (m_State == StateSeekApp && !event.errorMessage.isEmpty()) {
                 m_State = StateFailure;
+                m_LastFailure = Failure::QuitFailed;
                 emit q->failed(QObject::tr("Quitting app failed, reason: %1").arg(event.errorMessage));
             }
             break;
@@ -130,10 +132,12 @@ public:
         case Event::Timedout:
             if (m_State == StateSeekComputer) {
                 m_State = StateFailure;
+                m_LastFailure = Failure::ConnectTimeout;
                 emit q->failed(QObject::tr("Failed to connect to %1").arg(m_ComputerName));
             }
             if (m_State == StateSeekApp) {
                 m_State = StateFailure;
+                m_LastFailure = Failure::AppNotFound;
                 emit q->failed(QObject::tr("Failed to find application %1").arg(m_AppName));
             }
             break;
@@ -179,6 +183,7 @@ public:
     NvComputer *m_Computer;
     State m_State;
     QTimer *m_TimeoutTimer;
+    Failure m_LastFailure = Failure::None;
 };
 
 Launcher::Launcher(QString computer, QString app,
@@ -220,6 +225,12 @@ bool Launcher::isExecuted() const
 {
     Q_D(const Launcher);
     return d->m_State != StateInit;
+}
+
+CliStartStream::Failure Launcher::lastFailure() const
+{
+    Q_D(const Launcher);
+    return d->m_LastFailure;
 }
 
 void Launcher::onComputerFound(NvComputer *computer)
