@@ -18,6 +18,9 @@ extern "C" {
 #ifdef Q_OS_WIN32
 #include "ffmpeg-renderers/dxva2.h"
 #include "ffmpeg-renderers/d3d11va.h"
+#ifdef HAVE_LIBPLACEBO_VULKAN
+#include "ffmpeg-renderers/pld3d11.h"
+#endif
 #endif
 
 #ifdef Q_OS_DARWIN
@@ -56,6 +59,38 @@ extern "C" {
 #include "ffmpeg_videosamples.cpp"
 
 #define MAX_DECODER_PASS 2
+
+#ifdef Q_OS_WIN32
+// True when the first pass hands the stream to the libplacebo renderer.
+//
+// The pass 1 DXVA2 case needs the same answer: FFmpeg lists DXVA2 before
+// D3D11VA, so when libplacebo was the first choice and failed to initialise,
+// pass 1 would otherwise pick the older DXVA2 renderer and the user would
+// silently lose the filtering they asked for. Skipping that one DXVA2 attempt
+// lets the D3D11VA case below give the native renderer its second chance.
+//
+// This is derived from the preferences every time rather than latched in a
+// flag, so it cannot be reset by the extra createHwAccelRenderer() calls the
+// pass 0 loop makes for the remaining hw configs.
+static bool isPlRendererRequested()
+{
+#ifdef HAVE_LIBPLACEBO_VULKAN
+    // Explicit opt-out for A/B runs: behave exactly like stock Moonlight.
+    if (qgetenv("MOONLIGHT_PL_D3D11").trimmed() == "0") {
+        return false;
+    }
+
+    if (PlD3D11Renderer::isEnabled()) {
+        return true;
+    }
+
+    StreamingPreferences* prefs = StreamingPreferences::get();
+    return prefs && !StreamingPreferences::isNativeVideoScaler(prefs->videoScaler());
+#else
+    return false;
+#endif
+}
+#endif
 
 #define MAX_SPS_EXTRA_SIZE 16
 
@@ -1035,6 +1070,18 @@ IFFmpegRenderer* FFmpegVideoDecoder::createHwAccelRenderer(const AVCodecHWConfig
         // DXVA2 appears in the hwaccel list before D3D11VA, so we only check for D3D11VA
         // on the first pass to ensure we prefer D3D11VA over DXVA2.
         case AV_HWDEVICE_TYPE_D3D11VA:
+#ifdef HAVE_LIBPLACEBO_VULKAN
+            // The scaling filter selected in the UI picks the renderer: the
+            // plain "bilinear" entry is satisfied by the native renderer's
+            // hardware filtering, anything else needs libplacebo's generated
+            // multi-tap shader. MOONLIGHT_PL_D3D11 still overrides the
+            // preference ("1" forces libplacebo, "0" forces native) for A/B
+            // runs; if libplacebo fails to initialise, pass 1 falls back to
+            // D3D11VARenderer rather than all the way down to DXVA2.
+            if (isPlRendererRequested()) {
+                return new PlD3D11Renderer(StreamingPreferences::get()->videoScaler());
+            }
+#endif
             return new D3D11VARenderer(pass);
 #endif
 #ifdef Q_OS_DARWIN
@@ -1095,6 +1142,16 @@ IFFmpegRenderer* FFmpegVideoDecoder::createHwAccelRenderer(const AVCodecHWConfig
         // Since DXVA2 is in the hwaccel list first, we'll first try to fall back
         // to that before giving D3D11VA another try as a last resort.
         case AV_HWDEVICE_TYPE_DXVA2:
+            // ...unless the first pass handed off to libplacebo: then the user
+            // picked a scaling filter and deserves the native D3D11VA renderer
+            // rather than the older DXVA2 path. Skip this DXVA2 attempt so the
+            // D3D11VA case below gets its second chance. This is the only
+            // chance DXVA2 gets (pass 2 rejects every known device type), so
+            // when libplacebo was requested and both D3D11VA attempts fail,
+            // the stream falls back to software decoding instead of DXVA2.
+            if (isPlRendererRequested()) {
+                return nullptr;
+            }
             return new DXVA2Renderer(pass);
         case AV_HWDEVICE_TYPE_D3D11VA:
             return new D3D11VARenderer(pass);

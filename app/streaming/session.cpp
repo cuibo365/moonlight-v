@@ -3000,6 +3000,7 @@ void Session::showQtOverlayMenu(std::optional<QPoint> pointerGlobalPosition,
     m_MenuPanel->updateMicrophoneState(m_MicStream != nullptr);
     const int currentBitrate = m_AbrCurrentBitrateKbps->load();
     m_MenuPanel->updateBitrateState(currentBitrate > 0 ? currentBitrate : negotiatedBitrateKbps());
+    m_MenuPanel->updateVideoScalerState(m_Preferences->videoScaler());
     m_MenuPanel->updateGamepadMouseState(m_InputHandler->isMouseEmulationActive());
     m_MenuPanel->updateMenuPositionState(
             menuPlacementActionForPreference(m_Preferences->overlayMenuPosition));
@@ -5450,6 +5451,27 @@ void Session::exec()
         // Applied asynchronously; the toast confirms the value the host
         // actually accepted (see startRuntimeBitrateWorker()).
         requestRuntimeBitrateChange(bitrateKbps);
+    });
+    m_MenuPanel->setVideoScalerCallback([this](const QString& scaler) {
+        if (scaler.isEmpty() || scaler == m_Preferences->videoScaler()) {
+            return;
+        }
+
+        // This preference also decides which renderer gets created, so the
+        // decoder has to be rebuilt (new D3D11 device, new swapchain). Reuse the
+        // internal device-reset path that monitor switches and device loss
+        // already go through rather than writing new teardown code.
+        m_Preferences->setVideoScaler(scaler);
+        m_Preferences->save();
+
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Scaling filter changed to '%s', rebuilding the decoder",
+                    scaler.toUtf8().constData());
+
+        SDL_Event event;
+        SDL_zero(event);
+        event.type = SDL_RENDER_DEVICE_RESET;
+        SDL_PushEvent(&event);
     });
     updateRemoteUsbMenuState();
     m_MenuPanel->setCloseCallback([this]() {

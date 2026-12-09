@@ -28,13 +28,17 @@
  * D3D11/SDL/EGL video rendering pipeline.
  *
  * Menu structure:
- *   Level 0 (Top):      Quick Actions >, Menu Position >, Bitrate >, Fullscreen,
- *                        Microphone [toggle], Disconnect
+ *   Level 0 (Top):      Quick Actions >, Menu Position >, Bitrate >, Scaling >,
+ *                        Fullscreen, Microphone [toggle], Disconnect
  *   Level 1 (Actions):  Quit, Performance Stats, Minimize, ...
  *   Level 2 (Bitrate):  piecewise-linear scrubber row + 1/2/5/10/20/30/50/100 Mbps presets
- *   Level 3 (Position): Top, Right, Left, Floating button, Disabled
- *   Level 4 (Mouse):    Mouse mode, cursor source, host cursor, capture
- *   Level 5 (USB):      Remote USB devices when supported
+ *   Level 3 (Scaling):  Bilinear (Default) + the libplacebo filters; the active
+ *                        one is marked with a check mark. Picking any entry
+ *                        rebuilds the decoder, because it also selects the
+ *                        renderer (bilinear = native D3D11VA).
+ *   Level 4 (Position): Top, Right, Left, Floating button, Disabled
+ *   Level 5 (Mouse):    Mouse mode, cursor source, host cursor, capture
+ *   Level 6 (USB):      Remote USB devices when supported
  *   Developer builds may append a function-test panel entry.
  *
  * Sub-level navigation uses a title bar with back button (◂ Title).
@@ -68,6 +72,10 @@ public:
         // Set bitrate to the kbps value carried in MenuItem::payload.
         // Handled inside the panel (slider row + presets); never dispatched.
         SetBitrate,
+        // Set the scaling filter to the name carried in MenuItem::payload.
+        // Dispatched through VideoScalerCallback rather than ActionCallback,
+        // because the session needs the payload to persist the choice.
+        SetVideoScaler,
         SetMenuPlacementTop,
         SetMenuPlacementRight,
         SetMenuPlacementLeft,
@@ -121,6 +129,11 @@ public:
     // Fired when a bitrate adjustment settles (debounced while scrubbing,
     // immediate for preset taps). The value is in kbps.
     using BitrateChangeCallback = std::function<void(int)>;
+    // Fired when the user picks a scaling filter from the menu. The payload is
+    // the filter name ("bilinear", "spline16", ...). The panel is already
+    // closed by then: the session persists the choice and rebuilds the
+    // decoder, because this preference decides which renderer gets created.
+    using VideoScalerCallback = std::function<void(const QString&)>;
 
     explicit OverlayMenuPanel(QWindow* parent = nullptr,
                               OverlayWindowMode windowMode = OverlayWindowMode::Detached);
@@ -136,6 +149,9 @@ public:
     }
     void setBitrateChangeCallback(BitrateChangeCallback cb) {
         m_BitrateChangeCallback = std::move(cb);
+    }
+    void setVideoScalerCallback(VideoScalerCallback cb) {
+        m_VideoScalerCallback = std::move(cb);
     }
 
     // Human-readable bitrate label shared with toast/log formatting.
@@ -170,6 +186,8 @@ public:
     // Update dynamic state before showing the menu
     void updateMicrophoneState(bool enabled);
     void updateBitrateState(int bitrateKbps);
+    // Marks the given filter with a check mark in the Scaling sub-menu.
+    void updateVideoScalerState(const QString& scaler);
     void updateMenuPositionState(MenuAction activePlacementAction);
     void updateGamepadMouseState(bool enabled);
     void updateMouseState(bool absolute, bool localCursor, bool sunshineHost, bool captured);
@@ -310,6 +328,11 @@ private:
     RemoteUsbDeviceCallback m_RemoteUsbDeviceCallback;
     RemoteUsbReleaseCallback m_RemoteUsbReleaseCallback;
     BitrateChangeCallback m_BitrateChangeCallback;
+    VideoScalerCallback m_VideoScalerCallback;
+
+    // Name of the filter currently marked with a check mark in the Scaling
+    // sub-menu. Kept here so buildMenuLevels() can restore it after a rebuild.
+    QString m_CurrentVideoScaler = QStringLiteral("bilinear");
 
     // Bitrate slider state. m_BitrateKbps is the on-screen value;
     // m_CommittedBitrateKbps is the last value sent to the callback.

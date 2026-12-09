@@ -133,6 +133,96 @@ Column {
         }
     }
 
+    // ================= 缩放算法（仅 Windows / D3D11）=================
+    //
+    // 这个下拉同时决定「用哪个渲染器」：选 bilinear(默认) 走原生 D3D11VA 渲染器
+    // （一次 draw，采样交给纹理单元的硬件双线性，GPU 约 0.5 ms）；选其余任何滤波
+    // 都走 PlD3D11Renderer，由 libplacebo 生成多抽头 shader（1080p→1465×824 实测：
+    // spline16 约 8 ms、bicubic 约 9 ms、catmull_rom 约 15 ms、lanczos/spline36 约 20 ms）。
+    // 切换会重建解码器，画面会闪一下（等一个关键帧），这是预期行为。
+    SettingsCard {
+        searchCategory: "display"
+        searchKeywords: "Scaling filter scaler bilinear bicubic catmull_rom mitchell gaussian spline16 spline36 spline64 lanczos libplacebo"
+        title: qsTr("Scaling")
+
+        SettingsRow {
+            applicable: Qt.platform.os === "windows"
+            title: qsTr("Scaling filter")
+            searchKeywords: "Scaling filter scaler"
+            searchFocusTarget: scalerComboBox
+            description: qsTr("\"Bilinear (Default)\" uses the native renderer and the GPU's texture units, which is the cheapest option. Other filters use libplacebo's multi-tap shaders for a sharper picture at the cost of extra GPU time, and switch the renderer when the stream restarts.")
+
+            AutoResizingComboBox {
+                id: scalerComboBox
+                maximumWidth: 260
+                textRole: "text"
+                hoverEnabled: true
+
+                // 第一个是「默认」= 原生渲染器，其余都是 libplacebo 的滤波。
+                // 名字必须与 pld3d11.cpp 里 k_Scalers 表一致，否则会被判为未知并回退。
+                function createModel() {
+                    var model = Qt.createQmlObject('import QtQuick 2.0; ListModel {}', scalerComboBox, '')
+
+                    model.append({
+                                     text: qsTr("Bilinear (Default)"),
+                                     val: "bilinear"
+                                 })
+                    model.append({ text: qsTr("Bicubic"), val: "bicubic" })
+                    model.append({ text: qsTr("Mitchell-Netravali"), val: "mitchell" })
+                    model.append({ text: qsTr("Catmull-Rom"), val: "catmull_rom" })
+                    model.append({ text: qsTr("Gaussian"), val: "gaussian" })
+                    model.append({ text: qsTr("Spline 16"), val: "spline16" })
+                    model.append({ text: qsTr("Spline 36"), val: "spline36" })
+                    model.append({ text: qsTr("Spline 64"), val: "spline64" })
+                    model.append({ text: qsTr("Lanczos"), val: "lanczos" })
+                    model.append({ text: qsTr("EWA Lanczos"), val: "ewa_lanczos" })
+                    model.append({ text: qsTr("EWA Lanczos Sharp"), val: "ewa_lanczossharp" })
+
+                    return model
+                }
+
+                // This is used on initialization and upon retranslation
+                function reinitialize() {
+                    model = createModel()
+                    currentIndex = 0
+
+                    var savedScaler = StreamingPreferences.videoScaler
+                    for (var i = 0; i < model.count; i++) {
+                        if (savedScaler === model.get(i).val) {
+                            currentIndex = i
+                            break
+                        }
+                    }
+                }
+
+                Component.onCompleted: {
+                    reinitialize()
+                    displayPage.languageChanged.connect(reinitialize)
+                }
+
+                onActivated: {
+                    StreamingPreferences.videoScaler = model.get(currentIndex).val
+                }
+
+                // The overlay menu can change this while streaming, so follow
+                // external changes instead of only reading it on creation.
+                Connections {
+                    target: StreamingPreferences
+                    function onVideoScalerChanged() {
+                        for (var i = 0; i < model.count; i++) {
+                            if (StreamingPreferences.videoScaler === model.get(i).val) {
+                                if (currentIndex !== i) {
+                                    currentIndex = i
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // ================= HDR =================
     SettingsCard {
         searchCategory: "display"

@@ -14,6 +14,7 @@
 #include <SDL_syswm.h>
 #include <QScopeGuard>
 
+#include <cstdio>
 #include <dwmapi.h>
 
 using Microsoft::WRL::ComPtr;
@@ -63,7 +64,9 @@ D3D11VARenderer::D3D11VARenderer(int decoderSelectionPass)
       m_DevicesWithFL11Support(0), m_DevicesWithCodecSupport(0),
       m_LastColorTrc(AVCOL_TRC_UNSPECIFIED), m_AllowTearing(false), m_OverlayLock(0),
       m_HwDeviceContext(nullptr), m_LastColorSpace(-1), m_LastFullRange(false),
-      m_LastEnhColorTrc(-1), m_OutputIndex(0)
+      m_LastEnhColorTrc(-1), m_OutputIndex(0),
+      m_TimestampPending(false), m_StatFrames(0), m_StatGpuMs(0.0),
+      m_StatGpuSamples(0), m_StatStartTime(0), m_LastStatsLogTime(0)
 {
     m_ContextLock = SDL_CreateMutex();
 
@@ -799,6 +802,9 @@ bool D3D11VARenderer::initialize(PDECODER_PARAMETERS params)
         return false;
     }
 
+    // Optional GPU timing instrumentation for the render path
+    createTimestampQueries();
+
     return true;
 }
 
@@ -859,17 +865,112 @@ bool D3D11VARenderer::prepareDecoderContextInGetFormat(AVCodecContext *context, 
     return true;
 }
 
+void D3D11VARenderer::createTimestampQueries()
+{
+    // Overhead is three query objects plus Begin()/End()-based timestamp calls
+    // per frame, so it is always on unless explicitly disabled for A/B runs.
+    if (qgetenv("D3D11VA_TIMING") == "0") {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[d3d11va] GPU timing disabled by D3D11VA_TIMING=0");
+        return;
+    }
+
+    D3D11_QUERY_DESC desc = {};
+
+    desc.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+    if (FAILED(m_RenderDevice->CreateQuery(&desc, &m_QueryDisjoint))) {
+        m_QueryDisjoint.Reset();
+        return;
+    }
+
+    desc.Query = D3D11_QUERY_TIMESTAMP;
+    if (FAILED(m_RenderDevice->CreateQuery(&desc, &m_QueryStart)) ||
+        FAILED(m_RenderDevice->CreateQuery(&desc, &m_QueryEnd))) {
+        m_QueryDisjoint.Reset();
+        m_QueryStart.Reset();
+        m_QueryEnd.Reset();
+        return;
+    }
+
+    m_StatStartTime = SDL_GetTicks();
+    m_LastStatsLogTime = m_StatStartTime;
+}
+
+void D3D11VARenderer::pollTimestampResults()
+{
+    if (!m_TimestampPending || !m_QueryDisjoint) {
+        return;
+    }
+
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint = {};
+    if (m_RenderDeviceContext->GetData(m_QueryDisjoint.Get(), &disjoint, sizeof(disjoint), 0) != S_OK) {
+        // Not ready yet, try again next frame
+        return;
+    }
+
+    UINT64 start = 0;
+    UINT64 end = 0;
+    if (!disjoint.Disjoint && disjoint.Frequency != 0 &&
+        m_RenderDeviceContext->GetData(m_QueryStart.Get(), &start, sizeof(start), 0) == S_OK &&
+        m_RenderDeviceContext->GetData(m_QueryEnd.Get(), &end, sizeof(end), 0) == S_OK &&
+        end > start) {
+        m_StatGpuMs += (double)(end - start) * 1000.0 / (double)disjoint.Frequency;
+        m_StatGpuSamples++;
+    }
+
+    m_TimestampPending = false;
+}
+
+void D3D11VARenderer::updateTimestampStats()
+{
+    if (!m_QueryDisjoint) {
+        return;
+    }
+
+    m_StatFrames++;
+
+    Uint32 now = SDL_GetTicks();
+    if (m_StatFrames < 300 && (now - m_LastStatsLogTime) < 5000) {
+        return;
+    }
+
+    char gpuStats[64];
+    if (m_StatGpuSamples > 0) {
+        snprintf(gpuStats, sizeof(gpuStats), "%.2f ms/frame (%d samples)",
+                 m_StatGpuMs / (double)m_StatGpuSamples, m_StatGpuSamples);
+    }
+    else {
+        snprintf(gpuStats, sizeof(gpuStats), "n/a (timestamps unavailable)");
+    }
+
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[d3d11va] %d frames / %u ms | %dx%d -> %dx%d | gpu %s",
+                m_StatFrames, now - m_StatStartTime,
+                m_DecoderParams.width, m_DecoderParams.height,
+                m_DisplayWidth, m_DisplayHeight,
+                gpuStats);
+
+    m_StatFrames = 0;
+    m_StatGpuMs = 0.0;
+    m_StatGpuSamples = 0;
+    m_StatStartTime = now;
+    m_LastStatsLogTime = now;
+}
+
 void D3D11VARenderer::renderFrame(AVFrame* frame)
 {
     if (m_RenderResetPending) {
         return;
     }
 
-    // Acquire the context lock for rendering to prevent concurrent
-    // access from inside FFmpeg's decoding code
+    // Pick up the previous frame's timestamps before submitting new work. This
+    // must happen under the context lock like every other context call, since
+    // FFmpeg may be using the same context on the decode thread.
     if (m_DecodeDevice == m_RenderDevice) {
         lockContext(this);
     }
+
+    pollTimestampResults();
 
     // Clear the back buffer
     const float clearColor[4] = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -900,6 +1001,8 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
     for (int i = 0; i < Overlay::OverlayMax; i++) {
         renderOverlay((Overlay::OverlayType)i);
     }
+
+    updateTimestampStats();
 
     UINT flags;
 
@@ -1172,6 +1275,25 @@ void D3D11VARenderer::renderVideo(AVFrame* frame)
         }
         unlockContext(this);
     }
+
+    // GPU timings bracket the copy + draw only. The fence wait above is excluded
+    // so a slow decoder isn't attributed to the renderer, and Present() is
+    // excluded because it can block on the swapchain. The VideoProcessor
+    // enhancement path submits its blt on m_VideoContext, which these queries
+    // (living on the render context) cannot see.
+    if (m_QueryDisjoint) {
+        m_RenderDeviceContext->Begin(m_QueryDisjoint.Get());
+        m_RenderDeviceContext->End(m_QueryStart.Get());
+    }
+    const auto timestampGuard = qScopeGuard([this] {
+        if (m_QueryDisjoint) {
+            m_RenderDeviceContext->End(m_QueryEnd.Get());
+            // The disjoint query must be closed too, otherwise GetData() on it
+            // never returns S_OK and every sample is silently discarded.
+            m_RenderDeviceContext->End(m_QueryDisjoint.Get());
+            m_TimestampPending = true;
+        }
+    });
 
     // Complete render-to-decode synchronization even when AMF rejects a frame.
     // Skipping the draw must not let the decoder reuse a texture still being copied.

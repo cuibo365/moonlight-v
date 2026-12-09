@@ -54,6 +54,13 @@ private:
     void bindColorConversion(bool frameChanged, AVFrame* frame);
     void bindVideoVertexBuffer(bool frameChanged, AVFrame* frame);
     void renderVideo(AVFrame* frame);
+
+    // GPU timing instrumentation (D3D11 timestamp queries). This only feeds the
+    // periodic "[d3d11va] ... gpu x ms/frame" log line; it does not affect rendering.
+    void createTimestampQueries();
+    void pollTimestampResults();
+    void updateTimestampStats();
+
     bool createVideoProcessor(ID3D11Device* device = nullptr, ID3D11DeviceContext* context = nullptr);
     bool initializeVideoProcessor();
     bool enableAMDVideoSuperResolution(bool activate = true, bool logInfo = true, ID3D11Device* device = nullptr);
@@ -118,6 +125,20 @@ private:
     bool m_AutoStreamSuperResolution = false;
     bool m_VideoProcessorOutputRGBA = false;
     bool m_RenderResetPending = false;
+
+    // GPU timing instrumentation. Queries live on the render context, so they
+    // measure the copy + pixel shader draw submitted there (not decode, not
+    // Present, and not work submitted on m_VideoContext by the VideoProcessor
+    // enhancement path).
+    Microsoft::WRL::ComPtr<ID3D11Query> m_QueryDisjoint;
+    Microsoft::WRL::ComPtr<ID3D11Query> m_QueryStart;
+    Microsoft::WRL::ComPtr<ID3D11Query> m_QueryEnd;
+    bool m_TimestampPending;
+    int m_StatFrames;
+    double m_StatGpuMs;
+    int m_StatGpuSamples;
+    Uint32 m_StatStartTime;
+    Uint32 m_LastStatsLogTime;
 
     DECODER_PARAMETERS m_DecoderParams;
     DXGI_FORMAT m_TextureFormat;

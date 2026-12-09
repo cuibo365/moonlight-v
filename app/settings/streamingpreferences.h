@@ -78,6 +78,16 @@ public:
     };
     Q_ENUM(RendererSelection)
 
+    // Scaling filter picked in the UI. On Windows the value doubles as the
+    // renderer switch: the plain "bilinear" entry is the native
+    // D3D11VARenderer (one draw, hardware bilinear filtering), while every
+    // other filter name is handled by PlD3D11Renderer, which needs libplacebo
+    // to generate a multi-tap shader.
+    static QString defaultVideoScalerName();
+    static bool isNativeVideoScaler(const QString &scaler);
+    QString videoScaler() const;
+    void setVideoScaler(const QString &scaler);
+
     // Resolve requirements of the actual video format without modifying the
     // saved preferences. Conventional formats retain the caller's selection.
     static void resolveVideoPipeline(int videoFormat, VideoDecoderSelection& decoder,
@@ -306,6 +316,7 @@ public:
     Q_PROPERTY(bool enableYUV444 MEMBER enableYUV444 NOTIFY enableYUV444Changed)
     Q_PROPERTY(VideoDecoderSelection videoDecoderSelection MEMBER videoDecoderSelection NOTIFY videoDecoderSelectionChanged)
     Q_PROPERTY(RendererSelection rendererSelection MEMBER rendererSelection NOTIFY rendererSelectionChanged)
+    Q_PROPERTY(QString videoScaler READ videoScaler WRITE setVideoScaler NOTIFY videoScalerChanged)
     Q_PROPERTY(WindowMode windowMode MEMBER windowMode NOTIFY windowModeChanged)
     Q_PROPERTY(WindowMode recommendedFullScreenMode MEMBER recommendedFullScreenMode CONSTANT)
     Q_PROPERTY(UIDisplayMode uiDisplayMode MEMBER uiDisplayMode NOTIFY uiDisplayModeChanged)
@@ -427,6 +438,7 @@ public:
     bool autoUpdateCheck;
     bool usbForwardingEnabled;
     RendererSelection rendererSelection;
+    QString m_VideoScaler;
 
 signals:
     void displayModeChanged();
@@ -499,6 +511,7 @@ signals:
     void usbForwardingEnabledChanged();
     void usbForwardingBoundDevicesChanged();
     void rendererSelectionChanged();
+    void videoScalerChanged();
 
 private:
     explicit StreamingPreferences(QQmlEngine *qmlEngine);

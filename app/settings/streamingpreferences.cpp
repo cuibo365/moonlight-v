@@ -88,6 +88,7 @@
 #define SER_USBFORWARDING "usbforwarding"
 #define SER_USBFORWARDINGBOUND "usbforwardingbound"
 #define SER_RENDERER "renderer"
+#define SER_VIDEOSCALER "videoscaler"
 #define SER_BACKGROUNDSOURCE "backgroundsource"
 #define SER_BACKGROUNDIMAGEAPI "backgroundimageapi"
 #define SER_BACKGROUNDIMAGELOCALPATH "backgroundimagelocalpath"
@@ -418,6 +419,13 @@ void StreamingPreferences::reload()
                                                   static_cast<int>(VideoDecoderSelection::VDS_AUTO)).toInt());
     rendererSelection = static_cast<RendererSelection>(settings.value(SER_RENDERER,
                                                   static_cast<int>(RendererSelection::RS_AUTO)).toInt());
+    // Empty (fresh install or a removed filter) means "let the native renderer
+    // do the scaling", which is also the safe default for machines where
+    // libplacebo cannot initialise.
+    m_VideoScaler = settings.value(SER_VIDEOSCALER, defaultVideoScalerName()).toString().trimmed().toLower();
+    if (m_VideoScaler.isEmpty()) {
+        m_VideoScaler = defaultVideoScalerName();
+    }
     windowMode = static_cast<WindowMode>(settings.value(SER_WINDOWMODE,
                                                         // Try to load from the old preference value too
                                                         static_cast<int>(settings.value(SER_FULLSCREEN, true).toBool() ?
@@ -550,6 +558,36 @@ void StreamingPreferences::setBackgroundSource(BackgroundSource source)
     if (changed || !setupWasCompleted) {
         emit backgroundConfigurationChanged();
     }
+}
+
+QString StreamingPreferences::defaultVideoScalerName()
+{
+    // "bilinear" is not a libplacebo-only choice: it maps to the native
+    // D3D11VA renderer's hardware filtering, so it stays available (and free)
+    // on every machine.
+    return QStringLiteral("bilinear");
+}
+
+bool StreamingPreferences::isNativeVideoScaler(const QString &scaler)
+{
+    return scaler.trimmed().compare(defaultVideoScalerName(), Qt::CaseInsensitive) == 0;
+}
+
+QString StreamingPreferences::videoScaler() const
+{
+    return m_VideoScaler;
+}
+
+void StreamingPreferences::setVideoScaler(const QString &scaler)
+{
+    const QString normalized = scaler.trimmed().toLower();
+    const QString value = normalized.isEmpty() ? defaultVideoScalerName() : normalized;
+    if (m_VideoScaler == value) {
+        return;
+    }
+
+    m_VideoScaler = value;
+    emit videoScalerChanged();
 }
 
 QString StreamingPreferences::backgroundImageApi() const
@@ -893,6 +931,7 @@ void StreamingPreferences::save()
     settings.remove(SER_LEGACY_PYROWAVE);
     settings.setValue(SER_VIDEODEC, static_cast<int>(videoDecoderSelection));
     settings.setValue(SER_RENDERER, static_cast<int>(rendererSelection));
+    settings.setValue(SER_VIDEOSCALER, m_VideoScaler);
     settings.setValue(SER_WINDOWMODE, static_cast<int>(windowMode));
     settings.setValue(SER_UIDISPLAYMODE, static_cast<int>(uiDisplayMode));
     settings.setValue(SER_CLOSEACTION, static_cast<int>(closeAction));

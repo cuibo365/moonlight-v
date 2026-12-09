@@ -224,9 +224,11 @@ void OverlayMenuPanel::buildMenuLevels()
     top.items.push_back({tr("Quick Actions"), QString(),  MenuItemType::SubMenu,
                          MenuAction::MenuActionMax, 1, true, false, false});
     top.items.push_back({tr("Menu Position"), QString(), MenuItemType::SubMenu,
-                         MenuAction::MenuActionMax, 3, true, false, false});
+                         MenuAction::MenuActionMax, 4, true, false, false});
     top.items.push_back({tr("Bitrate"),       QString(),  MenuItemType::SubMenu,
                          MenuAction::MenuActionMax, 2, true, false, false});
+    top.items.push_back({tr("Scaling"),       QString(),  MenuItemType::SubMenu,
+                         MenuAction::MenuActionMax, 3, true, false, false});
     const bool separatorAfterHostFiles =
 #ifdef MOONLIGHT_ENABLE_FUNCTION_TESTS
             false;
@@ -242,7 +244,7 @@ void OverlayMenuPanel::buildMenuLevels()
         top.items.push_back(
             { tr("USB Devices"),
               m_RemoteUsbNeedsActivation ? tr("Activate device") : m_RemoteUsbDetail,
-              MenuItemType::SubMenu, MenuAction::MenuActionMax, 5, true, false,
+              MenuItemType::SubMenu, MenuAction::MenuActionMax, 6, true, false,
 #ifdef MOONLIGHT_ENABLE_FUNCTION_TESTS
               false });
 #else
@@ -310,7 +312,44 @@ void OverlayMenuPanel::buildMenuLevels()
     }
     m_MenuLevels.push_back(bitrate);
 
-    // === Level 3: Overlay menu placement ===
+    // === Level 3: Scaling filter ===
+    // "bilinear" is the native path: it is what the plain D3D11VA renderer
+    // already does with its hardware sampler, so picking it selects that
+    // renderer. Every other value requires libplacebo's generated multi-tap
+    // shader. These strings must match k_Scalers in pld3d11.cpp, and they are
+    // also what gets persisted in the videoScaler preference.
+    MenuLevel scaling;
+    scaling.title = tr("Scaling");
+    {
+        static const struct {
+            const char* value;
+            const char* label;
+        } kScalerEntries[] = {
+            { "bilinear",         QT_TR_NOOP("Bilinear (Default)") },
+            { "bicubic",          QT_TR_NOOP("Bicubic") },
+            { "mitchell",         QT_TR_NOOP("Mitchell-Netravali") },
+            { "catmull_rom",      QT_TR_NOOP("Catmull-Rom") },
+            { "gaussian",         QT_TR_NOOP("Gaussian") },
+            { "spline16",         QT_TR_NOOP("Spline 16") },
+            { "spline36",         QT_TR_NOOP("Spline 36") },
+            { "spline64",         QT_TR_NOOP("Spline 64") },
+            { "lanczos",          QT_TR_NOOP("Lanczos") },
+            { "ewa_lanczos",      QT_TR_NOOP("EWA Lanczos") },
+            { "ewa_lanczossharp", QT_TR_NOOP("EWA Lanczos Sharp") },
+        };
+        for (const auto& entry : kScalerEntries) {
+            const QString value = QString::fromLatin1(entry.value);
+            scaling.items.push_back({tr(entry.label),
+                                     value == m_CurrentVideoScaler
+                                             ? QString::fromUtf8("\342\234\223") : QString(),
+                                     MenuItemType::Action,
+                                     MenuAction::SetVideoScaler, 0, true, false, false,
+                                     value});
+        }
+    }
+    m_MenuLevels.push_back(scaling);
+
+    // === Level 4: Overlay menu placement ===
     MenuLevel placement;
     placement.title = tr("Menu Position");
     placement.items.push_back({tr("Top edge"), QString(), MenuItemType::Action,
@@ -325,7 +364,7 @@ void OverlayMenuPanel::buildMenuLevels()
                                MenuAction::SetMenuPlacementDisabled, 0, true, false, false});
     m_MenuLevels.push_back(placement);
 
-    // === Level 4: Mouse actions. Shortcut details are rendered as a second line. ===
+    // === Level 5: Mouse actions. Shortcut details are rendered as a second line. ===
     MenuLevel mouse;
     mouse.title = tr("Mouse");
     mouse.items.push_back({ MouseModeStatus::mouseMode(m_AbsoluteMouse), "Ctrl+Alt+Shift+M",
@@ -342,7 +381,7 @@ void OverlayMenuPanel::buildMenuLevels()
                             true, false, false });
     m_MenuLevels.push_back(std::move(mouse));
 
-    // === Level 5: Remote USB devices ===
+    // === Level 6: Remote USB devices ===
     if (m_RemoteUsbAvailable) {
         MenuLevel usb;
         usb.title = tr("USB Devices");
@@ -517,6 +556,23 @@ void OverlayMenuPanel::refreshBitrateDetails()
     }
 }
 
+void OverlayMenuPanel::updateVideoScalerState(const QString& scaler)
+{
+    const QString normalized = scaler.trimmed().toLower();
+    m_CurrentVideoScaler = normalized.isEmpty() ? QStringLiteral("bilinear") : normalized;
+
+    // Mark the active filter (✓) in level 3.
+    if ((int)m_MenuLevels.size() > 3) {
+        for (auto& item : m_MenuLevels[3].items) {
+            if (item.action == MenuAction::SetVideoScaler) {
+                item.detail = (item.payload == m_CurrentVideoScaler)
+                                  ? QString::fromUtf8("\342\234\223") : QString();
+            }
+        }
+    }
+    forceRepaint();
+}
+
 double OverlayMenuPanel::bitrateFraction() const
 {
     return qBound(0.0, bitrateToSliderPosition(m_BitrateKbps) / kBitrateSliderMax, 1.0);
@@ -645,12 +701,12 @@ void OverlayMenuPanel::gamepadAdjustSlider(int direction)
 
 void OverlayMenuPanel::updateMenuPositionState(MenuAction activePlacementAction)
 {
-    if (m_MenuLevels.size() <= 3) {
+    if (m_MenuLevels.size() <= 4) {
         return;
     }
 
     QString activeLabel;
-    for (auto& item : m_MenuLevels[3].items) {
+    for (auto& item : m_MenuLevels[4].items) {
         const bool active = item.action == activePlacementAction;
         item.detail = active ? QString::fromUtf8("\342\234\223") : QString();
         if (active) {
@@ -659,7 +715,7 @@ void OverlayMenuPanel::updateMenuPositionState(MenuAction activePlacementAction)
     }
 
     for (auto& item : m_MenuLevels[0].items) {
-        if (item.type == MenuItemType::SubMenu && item.targetLevel == 3) {
+        if (item.type == MenuItemType::SubMenu && item.targetLevel == 4) {
             item.detail = activeLabel;
             break;
         }
@@ -702,8 +758,8 @@ void OverlayMenuPanel::updateRemoteUsbState(
     m_RemoteUsbDetail = detail;
     const int previousLevel = m_CurrentLevel;
     buildMenuLevels();
-    if (m_Visible && previousLevel == 5 && m_MenuLevels.size() > 5) {
-        m_CurrentLevel = 5;
+    if (m_Visible && previousLevel == 6 && m_MenuLevels.size() > 6) {
+        m_CurrentLevel = 6;
     }
     if (m_Visible) {
         repositionWindow();
@@ -727,6 +783,16 @@ void OverlayMenuPanel::dispatchActionItem(const MenuItem& item)
         beginInteraction();
         if (m_RemoteUsbReleaseCallback) {
             m_RemoteUsbReleaseCallback();
+        }
+        return;
+    }
+    if (item.action == MenuAction::SetVideoScaler) {
+        // Close first so the session's close callback can restore mouse capture
+        // before the decoder gets torn down and rebuilt.
+        beginInteraction();
+        closeMenu();
+        if (m_VideoScalerCallback) {
+            m_VideoScalerCallback(payload);
         }
         return;
     }
@@ -1209,8 +1275,8 @@ void OverlayMenuPanel::paintOverlay(QPainter& p)
         }
         const bool activationPrompt =
             m_RemoteUsbNeedsActivation &&
-            ((m_CurrentLevel == 0 && item.type == MenuItemType::SubMenu && item.targetLevel == 5) ||
-             (m_CurrentLevel == 5 && item.action == MenuAction::SelectRemoteUsbDevice &&
+            ((m_CurrentLevel == 0 && item.type == MenuItemType::SubMenu && item.targetLevel == 6) ||
+             (m_CurrentLevel == 6 && item.action == MenuAction::SelectRemoteUsbDevice &&
               item.enabled));
         if (activationPrompt) {
             p.fillRect(QRect(4, itemY + 4, 4, m_ItemHeight - 8), MenuAccent);
