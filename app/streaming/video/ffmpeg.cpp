@@ -948,6 +948,13 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS &stats, char *output, i
     {
         char rttString[32];
         char bandwidthString[32];
+        // CLI -route 传入的网络路径标签（p2p / relay(N)），空则不显示该段。
+        // 显示位置在 Network 段内、RTT 之前：Network p2p 12 ± 3ms
+        char routeString[64] = {};
+        if (Session::get() != nullptr && !Session::get()->routeLabelForDisplay().isEmpty()) {
+            snprintf(routeString, sizeof(routeString), "%s ",
+                     Session::get()->routeLabelForDisplay().toUtf8().constData());
+        }
 
         // Instantaneous wire-level rate of the video RTP stream (includes
         // FEC), no smoothing — same source and meter as the Android client.
@@ -972,15 +979,17 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS &stats, char *output, i
 
         ret = snprintf(&output[offset],
                        length - offset,
-                       " Network %s "
+                       " Network %s%s"
                        " Loss %.2f%% "
                        " Bandwidth %s "
                     //    " Queue %.2fms "
                        " {16}|  {18}Render **%.2f**ms "
                        "· Decode **%.2f**ms ",
+                       routeString,
                        rttString,
                        (float)stats.networkDroppedFrames / stats.totalFrames * 100,
                        bandwidthString,
+                       routeString,
                     //    (float)stats.totalPacerTimeUs / 1000.0 / stats.renderedFrames,
                        (double)(stats.totalRenderTimeUs / 1000.0) / stats.renderedFrames,
                        (double)(stats.totalDecodeTimeUs / 1000.0) / stats.decodedFrames);

@@ -351,14 +351,21 @@ void PyrowaveVideoDecoder::updatePerformanceOverlay(uint64_t nowUs)
             SDL_snprintf(encodeString, sizeof(encodeString), "· Encode **%.1f**ms ",
                          static_cast<double>(hostTime) / 10.0 / hostSamples);
         }
+        // CLI -route 传入的网络路径标签（p2p / relay(N)），空则不显示该段。
+        // 显示位置在 Network 段内、RTT 之前：Network p2p 12 ± 3ms
+        char routeString[64] = {};
+        if (Session::get() != nullptr && !Session::get()->routeLabelForDisplay().isEmpty()) {
+            SDL_snprintf(routeString, sizeof(routeString), "%s ",
+                         Session::get()->routeLabelForDisplay().toUtf8().constData());
+        }
         char text[512];
         SDL_snprintf(text, sizeof(text),
                      " {18}%dx%d@%.0f PyroWave %s "
                      " {18}FPS  %.1f {14}Rx{18} · %.1f {14}De{18} · %.1f {14}Rd{18} \n"
-                     " Network %s Loss %.2f%% Bandwidth %s {16}|  {18}Render %s · %s %s %s",
+                     " Network %s%s Loss %.2f%% Bandwidth %s {16}|  {18}Render %s · %s %s %s",
                      m_Width, m_Height, total / elapsedSeconds, m_ColorContract.label,
                      received / elapsedSeconds, decoded / elapsedSeconds, rendered / elapsedSeconds,
-                     rttString, total != 0 ? 100.0 * lost / total : 0.0, bandwidthString,
+                     routeString, rttString, total != 0 ? 100.0 * lost / total : 0.0, bandwidthString,
                      renderString, m_Surfaces ? "Submit" : "Decode", decodeString, encodeString);
         Session::get()->getOverlayManager().updateOverlayText(Overlay::OverlayDebug, text);
     }

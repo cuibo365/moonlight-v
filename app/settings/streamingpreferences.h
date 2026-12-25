@@ -384,6 +384,9 @@ public:
     int remoteFpsRate;
     bool connectionWarnings;
     bool configurationWarnings;
+    // 网络路径标签（CLI -route 传入，如 "p2p" / "relay(3)"），只用于性能
+    // overlay 显示。不持久化：CLI 每次启动都会重新传，界面路径永远为空。
+    QString routeLabel;
     bool richPresence;
     bool gamepadMouse;
     bool detectNetworkBlocking;

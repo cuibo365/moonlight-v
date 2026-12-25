@@ -402,6 +402,9 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     parser.addChoiceOption("capture-system-keys", "capture system key combos", m_CaptureSysKeysModeMap.keys());
     parser.addChoiceOption("video-codec", "video codec", m_VideoCodecMap.keys());
     parser.addChoiceOption("video-decoder", "video decoder", m_VideoDecoderMap.keys());
+    // 网络路径标签（如 p2p / relay(3)）：调用方（easy-remote 客户端）从
+    // EasyTier 路由表得知当前路径后传入，仅用于性能 overlay 显示。
+    parser.addValueOption("route", "network route label shown in the performance overlay");
 
     if (!parser.parse(args)) {
         parser.showError(parser.errorText());
@@ -590,6 +593,12 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
         preferences->videoDecoderSelection = mapValue(m_VideoDecoderMap, parser.getChoiceOptionValue("video-decoder"));
     }
 
+    // Resolve --route option
+    if (parser.isSet("route")) {
+        m_Route = parser.value("route").trimmed();
+        preferences->routeLabel = m_Route;
+    }
+
     // This method will not return and terminates the process if --version or
     // --help is specified
     parser.handleHelpAndVersionOptions();
@@ -615,6 +624,11 @@ QString StreamCommandLineParser::getHost() const
 QString StreamCommandLineParser::getAppName() const
 {
     return m_AppName;
+}
+
+QString StreamCommandLineParser::getRoute() const
+{
+    return m_Route;
 }
 
 ListCommandLineParser::ListCommandLineParser()

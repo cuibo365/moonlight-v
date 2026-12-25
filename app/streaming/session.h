@@ -158,6 +158,12 @@ public:
         return m_OverlayManager;
     }
 
+    // CLI -route 传入的网络路径标签（性能 overlay 显示用）。GUI 路径为空。
+    QString routeLabelForDisplay() const
+    {
+        return m_Preferences != nullptr ? m_Preferences->routeLabel : QString();
+    }
+
     void flushWindowEvents();
 
     void setShouldExit(bool quitHostApp = false);
