@@ -69,10 +69,13 @@ public:
 
     QString getHost() const;
     QString getAppName() const;
+    QString getRoute() const;
 
 private:
     QString m_Host;
     QString m_AppName;
+    // -route 传入的网络路径标签（性能 overlay 显示用）
+    QString m_Route;
     QMap<QString, StreamingPreferences::MouseMode> m_MouseModeMap;
     QMap<QString, StreamingPreferences::WindowMode> m_WindowModeMap;
     QMap<QString, StreamingPreferences::AudioConfig> m_AudioConfigMap;
