@@ -1024,7 +1024,6 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
                        rttString,
                        (float)stats.networkDroppedFrames / stats.totalFrames * 100,
                        bandwidthString,
-                       routeString,
                     //    (float)stats.totalPacerTimeUs / 1000.0 / stats.renderedFrames,
                        (double)(stats.totalRenderTimeUs / 1000.0) / stats.renderedFrames,
                        (double)(stats.totalDecodeTimeUs / 1000.0) / stats.decodedFrames);

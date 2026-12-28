@@ -8,4 +8,5 @@ set "INCLUDE=%MSVC%\include;%SDKROOT%\Include\%SDKVER%\ucrt;%SDKROOT%\Include\%S
 set "LIB=%MSVC%\lib\x64;%SDKROOT%\Lib\%SDKVER%\ucrt\x64;%SDKROOT%\Lib\%SDKVER%\um\x64"
 cd /d "%~dp0build\qmake-probe"
 qmake ..\..\moonlight-qt.pro CONFIG+=disable-pyrowave -r
+cd /d "%~dp0"
 echo ===QMAKE_EXIT=%ERRORLEVEL%===

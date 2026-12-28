@@ -116,7 +116,10 @@ void Host::onSessionCreated(const QString &appName, Session *session)
     qInfo().noquote() << "[stream] 会话已创建，应用:" << appName;
 
     // nullptr 表示不挂 Qt 窗口：串流窗口与它的一切几何都交给 SDL。
-    if (!session->initialize(nullptr)) {
+    // 第二个参数 decoderLimit 是「跟随屏幕分辨率」时的解码器上限；无界面路径
+    // 固定分辨率启动（cliResolutionOverride 使 followsScreenResolutionForLaunch
+    // 恒为 false），该上限不会被使用，传空 QSize 即明确「无约束」。
+    if (!session->initialize(nullptr, QSize())) {
         qCritical().noquote() << "[stream] 会话初始化失败";
         // 同样给自动化调用方一行：init_failed 不属于「未配对」，
         // 调用方只弹提示、不应把按钮退回「配对」。

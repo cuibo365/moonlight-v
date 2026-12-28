@@ -3,4 +3,5 @@ call "D:\workspace-buddy\environment\tools\VSBuildTools\VC\Auxiliary\Build\vcvar
 set "PATH=D:\workspace-buddy\environment\qt\6.8.3\msvc2022_64\bin;%~dp0scripts;%PATH%"
 cd /d "%~dp0build\qmake-probe"
 jom -j 8
+cd /d "%~dp0"
 echo ===BUILD_EXIT=%ERRORLEVEL%===

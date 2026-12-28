@@ -1,6 +1,7 @@
 #include "overlaystatsbar.h"
 #include "perfstatscatalog.h"
 #include "uifont.h"
+#include "streaming/session.h"
 
 #include <QFontMetricsF>
 #include <QFontDatabase>
@@ -180,6 +181,14 @@ QList<OverlayStatsBar::Field> OverlayStatsBar::buildFields() const
         } else if (id == QLatin1String("rtt")) {
             if (!m_PaintSample.hasVideo || !m_PaintSample.networkStatsValid)
                 continue;
+            // CLI -route 传入的网络路径标签（p2p / relay(N)），插在「延迟」标签与数值
+            // 之间；空则不显示该段。
+            if (Session::get() != nullptr) {
+                const QString routeLabel = Session::get()->routeLabelForDisplay();
+                if (!routeLabel.isEmpty()) {
+                    field.label += QLatin1Char(' ') + routeLabel;
+                }
+            }
             if (!m_PaintSample.rttValid) {
                 field.value = QStringLiteral("N/A");
             } else {

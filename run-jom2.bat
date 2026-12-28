@@ -9,4 +9,5 @@ set "LIB=%MSVC%\lib\x64;%SDKROOT%\Lib\%SDKVER%\ucrt\x64;%SDKROOT%\Lib\%SDKVER%\u
 cd /d "%~dp0build\qmake-probe"
 echo INCLUDE=%INCLUDE%
 jom -j 8
+cd /d "%~dp0"
 echo ===BUILD_EXIT=%ERRORLEVEL%===
