@@ -66,6 +66,7 @@ private:
     bool rebuildVideoProcessorFallback(AVFrame* frame);
     bool setupAmfTexture();
     bool setupEnhancedTexture();
+    bool probeAdapterForEnhancement(int adapterIndex);
     int getAdapterIndexByEnhancementCapabilities();
     bool checkDecoderSupport(IDXGIAdapter* adapter);
     bool createDeviceByAdapterIndex(int adapterIndex, bool* adapterNotFound = nullptr);
