@@ -563,13 +563,21 @@ bool D3D11VARenderer::initialize(PDECODER_PARAMETERS params)
         return false;
     }
 
-    // VideoEnhancement: Determine the best adapter for VE capabilities
-    if (m_VideoEnhancement->getAdapterIndex() < 0) {
-        int veAdapterIndex = getAdapterIndexByEnhancementCapabilities();
-        if (veAdapterIndex >= 0) {
-            m_VideoEnhancement->setAdapterIndex(veAdapterIndex);
-        } else {
+    // VideoEnhancement: 只探测窗口所在显示器的适配器（m_AdapterIndex）；
+    // 只有它连 D3D11 设备/视频处理器都建不出来时，才回退到原来的全量遍历择优。
+    static int s_ProbedDisplayAdapter = -2;
+    if (m_VideoEnhancement->getAdapterIndex() < 0 || s_ProbedDisplayAdapter != m_AdapterIndex) {
+        s_ProbedDisplayAdapter = m_AdapterIndex;
+        if (probeAdapterForEnhancement(m_AdapterIndex)) {
+            // 探测完成（无论是否支持 VSR/HDR），直接采用显示适配器，不再遍历
             m_VideoEnhancement->setAdapterIndex(m_AdapterIndex);
+        } else {
+            int veAdapterIndex = getAdapterIndexByEnhancementCapabilities();
+            if (veAdapterIndex >= 0) {
+                m_VideoEnhancement->setAdapterIndex(veAdapterIndex);
+            } else {
+                m_VideoEnhancement->setAdapterIndex(m_AdapterIndex);
+            }
         }
     }
 
@@ -2340,6 +2348,92 @@ void D3D11VARenderer::setHdrMode(bool enabled)
     }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "Set display HDR mode: %s", displaySet ? "enabled" : "disabled");
+}
+
+// 只探测指定适配器（窗口所在显示器的适配器）的 Video Enhancement 能力。
+// 返回 true 表示探测完成（无论该卡是否支持 VSR/HDR），调用方不再走全量遍历；
+// 返回 false 仅当该适配器不可用（枚举失败 / 软件适配器 / 设备或视频处理器创建失败），
+// 此时调用方回退到 getAdapterIndexByEnhancementCapabilities() 的全量遍历。
+bool D3D11VARenderer::probeAdapterForEnhancement(int adapterIndex)
+{
+    // 清除上一个适配器残留的能力状态，避免换卡后沿用旧结果
+    m_VideoEnhancement->setVendorID(0);
+    m_VideoEnhancement->setVSRcapable(false);
+    m_VideoEnhancement->setHDRcapable(false);
+    m_VideoEnhancement->enableUIvisible(false);
+    m_VideoEnhancement->enableVideoEnhancement(false);
+
+    ComPtr<IDXGIAdapter1> adapter;
+    DXGI_ADAPTER_DESC1 adapterDesc;
+    if (FAILED(m_Factory->EnumAdapters1(adapterIndex, adapter.GetAddressOf())) || !adapter ||
+        FAILED(adapter->GetDesc1(&adapterDesc)) ||
+        (adapterDesc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+        return false;
+    }
+
+    ComPtr<ID3D11Device> tempDevice;
+    ComPtr<ID3D11DeviceContext> tempContext;
+
+    m_VideoProcessorEnumerator.Reset();
+    m_VideoProcessor.Reset();
+    m_VideoDevice.Reset();
+    m_VideoContext.Reset();
+
+    if (FAILED(D3D11CreateDevice(
+            adapter.Get(),
+            D3D_DRIVER_TYPE_UNKNOWN,
+            nullptr,
+            D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            nullptr,
+            0,
+            D3D11_SDK_VERSION,
+            &tempDevice,
+            nullptr,
+            &tempContext)) ||
+        !createVideoProcessor(tempDevice.Get(), tempContext.Get())) {
+        m_VideoProcessorEnumerator.Reset();
+        m_VideoProcessor.Reset();
+        m_VideoDevice.Reset();
+        m_VideoContext.Reset();
+        return false;
+    }
+
+    m_VideoEnhancement->setVendorID(adapterDesc.VendorId);
+
+    // Convert wchar[128] to string
+    std::wstring GPUname(adapterDesc.Description);
+    qInfo() << "GPU used for Video Enhancement: " << GPUname;
+
+    // Test, but do not activate yet
+    bool vsrCapable = false;
+    bool hdrCapable = false;
+    if (m_VideoEnhancement->isVendorAMD()) {
+        vsrCapable = enableAMDVideoSuperResolution(false, true, tempDevice.Get());
+        hdrCapable = enableAMDHDR(false);
+    } else if (m_VideoEnhancement->isVendorIntel()) {
+        vsrCapable = enableIntelVideoSuperResolution(false);
+        hdrCapable = enableIntelHDR(false);
+    } else if (m_VideoEnhancement->isVendorNVIDIA()) {
+        vsrCapable = enableNvidiaVideoSuperResolution(false);
+        hdrCapable = enableNvidiaHDR(false);
+    } else if (m_VideoProcessorCapabilities.AutoStreamCaps & D3D11_VIDEO_PROCESSOR_AUTO_STREAM_CAPS_SUPER_RESOLUTION) {
+        m_AutoStreamSuperResolution = true;
+        vsrCapable = true;
+    }
+    m_VideoEnhancement->setVSRcapable(vsrCapable);
+    m_VideoEnhancement->setHDRcapable(hdrCapable);
+
+    // 只有确实具备 VE 能力时才让设置在 UI 中可见（与原版“没找到可用卡”的路径一致）
+    if (vsrCapable || hdrCapable) {
+        m_VideoEnhancement->enableUIvisible();
+    }
+
+    m_VideoProcessorEnumerator.Reset();
+    m_VideoProcessor.Reset();
+    m_VideoDevice.Reset();
+    m_VideoContext.Reset();
+
+    return true;
 }
 
 int D3D11VARenderer::getAdapterIndexByEnhancementCapabilities()
